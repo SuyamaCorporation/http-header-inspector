@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>HTTPヘッダー インスペクター + 解説</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  .badge-good { @apply bg-green-100 text-green-800 border border-green-300; }
+  .badge-warn { @apply bg-yellow-100 text-yellow-800 border border-yellow-300; }
+  .badge-miss { @apply bg-red-100 text-red-800 border border-red-300; }
+  .badge-info { @apply bg-blue-100 text-blue-800 border border-blue-300; }
+  .score-ring { transition: stroke-dashoffset 0.6s ease; }
+</style>
+</head>
+<body class="bg-gray-50 min-h-screen">
+<div class="max-w-5xl mx-auto px-4 py-8">
+  <header class="mb-8">
+    <h1 class="text-3xl font-bold text-gray-900">🔍 HTTPヘッダー インスペクター</h1>
+    <p class="text-gray-500 mt-1">HTTPリクエスト/レスポンスヘッダーを解析・評価します</p>
+  </header>
+
+  <!-- Input Section -->
+  <div class="bg-white rounded-xl shadow p-6 mb-6">
+    <div class="flex gap-4 mb-4">
+      <button id="tab-response" onclick="setTab('response')" class="px-4 py-2 rounded-lg font-medium bg-blue-600 text-white" aria-pressed="true">レスポンスヘッダー</button>
+      <button id="tab-request" onclick="setTab('request')" class="px-4 py-2 rounded-lg font-medium bg-gray-100 text-gray-700" aria-pressed="false">リクエストヘッダー</button>
+    </div>
+    <label for="headerInput" class="block text-sm font-medium text-gray-700 mb-2">ヘッダーテキストを貼り付け（name: value 形式）</label>
+    <textarea id="headerInput" rows="10" class="w-full font-mono text-sm border border-gray-300 rounded-lg p-3 focus:outline-none focus:ring-2 focus:ring-blue-500"
+      aria-label="HTTPヘッダー入力"
+      placeholder="例:
+Content-Type: application/json; charset=utf-8
+Cache-Control: no-cache, no-store, must-revalidate
+Strict-Transport-Security: max-age=31536000; includeSubDomains
+X-Content-Type-Options: nosniff
+X-Frame-Options: DENY
+Content-Security-Policy: default-src 'self'"></textarea>
+    <div class="flex gap-3 mt-4">
+      <button onclick="analyze()" class="px-6 py-2 bg-blue-600 text-white rounded-lg font-medium hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-blue-500" aria-label="解析実行">解析する</button>
+      <button onclick="loadSample()" class="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg font-medium hover:bg-gray-200 focus:outline-none focus:ring-2 focus:ring-gray-400">サンプル読み込み</button>
+      <button onclick="clearAll()" class="px-4 py-2 bg-gray-100 text-gray-700 rounded-lg font-medium hover:bg-gray-200 focus:outline-none focus:ring-2 focus:ring-gray-400">クリア</button>
+    </div>
+  </div>
+
+  <!-- Results Section -->
+  <div id="results" class="hidden">
+    <!-- Score Card -->
+    <div class="bg-white rounded-xl shadow p-6 mb-6">
+      <div class="flex items-center gap-8">
+        <div class="relative" role="img" aria-label="セキュリティスコア">
+          <svg width="120" height="120" viewBox="0 0 120 120">
+            <circle cx="60" cy="60" r="52" fill="none" stroke="#e5e7eb" stroke-width="12"/>
+            <circle id="scoreRing" cx="60" cy="60" r="52" fill="none" stroke="#3b82f6" stroke-width="12"
+              stroke-dasharray="326.7" stroke-dashoffset="326.7" stroke-linecap="round"
+              transform="rotate(-90 60 60)" class="score-ring"/>
+          </svg>
+          <div class="absolute inset-0 flex flex-col items-center justify-center">
+            <span id="scoreNum" class="text-3xl font-bold text-gray-900">0</span>
+            <span class="text-xs text-gray-500">/ 100</span>
+          </div>
+        </div>
+        <div>
+          <h2 class="text-xl font-bold text-gray-900 mb-1">セキュリティスコア</h2>
+          <div id="scoreLabel" class="text-lg font-medium"></div>
+          <div id="scoreSummary" class="text-sm text-gray-500 mt-2"></div>
+        </div>
+        <div class="ml-auto flex gap-6 text-center">
+          <div><div id="cntGood" class="text-2xl font-bold text-green-600">0</div><div class="text-xs text-gray-500">Good</div></div>
+          <div><div id="cntWarn" class="text-2xl font-bold text-yellow-600">0</div><div class="text-xs text-gray-500">Warning</div></div>
+          <div><div id="cntMiss" class="text-2xl font-bold text-red-600">0</div><div class="text-xs text-gray-500">Missing</div></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Checklist -->
+    <div class="bg-white rounded-xl shadow p-6 mb-6">
+      <h2 class="text-lg font-bold text-gray-900 mb-4">ベストプラクティス チェックリスト</h2>
+      <div id="checklist" class="space-y-2"></div>
+    </div>
+
+    <!-- Parsed Headers -->
+    <div class="bg-white rounded-xl shadow p-6">
+      <h2 class="text-lg font-bold text-gray-900 mb-4">解析済みヘッダー一覧</h2>
+      <div id="headerList" class="space-y-3"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+const HEADER_DB = {
+  // General
+  'content-type': { cat: 'general', desc: 'レスポンスのメディアタイプを指定。charset指定も含む。', risk: null },
+  'content-length': { cat: 'general', desc: 'レスポンスボディのバイト数。', risk: null },
+  'content-encoding': { cat: 'general', desc: 'コンテンツのエンコード方式（gzip, brなど）。', risk: null },
+  'transfer-encoding': { cat: 'general', desc: 'ボディの転送エンコード方式。', risk: null },
+  'accept': { cat: 'request', desc: 'クライアントが受け入れ可能なMIMEタイプ。', risk: null },
+  'accept-encoding': { cat: 'request', desc: 'クライアントが対応するエンコード方式。', risk: null },
+  'accept-language': { cat: 'request', desc: 'クライアントの優先言語。', risk: null },
+  'user-agent': { cat: 'request', desc: 'ブラウザ・クライアントの識別情報。', risk: null },
+  'host': { cat: 'request', desc: 'リクエスト先のホスト名とポート。HTTP/1.1では必須。', risk: null },
+  'referer': { cat: 'request', desc: 'リクエスト元のURL（スペルミスが仕様として固定）。', risk: null },
+  'origin': { cat: 'request', desc: 'CORSリクエストの発信元オリジン。', risk: null },
+  'connection': { cat: 'general', desc: 'コネクション管理（keep-aliveなど）。HTTP/2では非推奨。', risk: null },
+  'date': { cat: 'general', desc: 'メッセージ生成日時（RFC7231形式）。', risk: null },
+  'server': { cat: 'general', desc: 'サーバーソフトウェアの識別情報。', risk: 'info' },
+  'x-powered-by': { cat: 'general', desc: 'フレームワーク情報。攻撃者にバージョン情報を提供するリスクあり。', risk: 'warn' },
+  // Cache
+  'cache-control': { cat: 'cache', desc: 'キャッシュの動作を制御するディレクティブ群。no-store/no-cache/max-ageなどで構成。', risk: null },
+  'expires': { cat: 'cache', desc: 'コンテンツの有効期限（レガシー）。Cache-Controlが優先される。', risk: null },
+  'etag': { cat: 'cache', desc: 'リソースのバージョン識別子。条件付きリクエストで効率的な再検証が可能。', risk: null },
+  'last-modified': { cat: 'cache', desc: 'リソースの最終更新日時。If-Modified-Sinceと組み合わせて使用。', risk: null },
+  'pragma': { cat: 'cache', desc: 'HTTP/1.0互換のキャッシュ制御。現代ではCache-Controlを使用。', risk: null },
+  'vary': { cat: 'cache', desc: 'どのリクエストヘッダーでキャッシュを区別するかを指定。', risk: null },
+  // CORS
+  'access-control-allow-origin': { cat: 'cors', desc: 'CORSで許可するオリジンを指定。* は全オリジン許可。', risk: 'check' },
+  'access-control-allow-methods': { cat: 'cors', desc: 'CORSプリフライトで許可するHTTPメソッド。', risk: null },
+  'access-control-allow-headers': { cat: 'cors', desc: 'CORSプリフライトで許可するリクエストヘッダー。', risk: null },
+  'access-control-allow-credentials': { cat: 'cors', desc: 'CORSでクッキー等の認証情報を許可するか。* と組み合わせ不可。', risk: null },
+  'access-control-expose-headers': { cat: 'cors', desc: 'ブラウザスクリプトに公開するレスポンスヘッダー。', risk: null },
+  'access-control-max-age': { cat: 'cors', desc: 'プリフライトキャッシュ時間（秒）。', risk: null },
+  // Security
+  'strict-transport-security': { cat: 'security', desc: 'HTTPS接続を強制（HSTS）。max-age推奨: 31536000以上。includeSubDomainsも推奨。', risk: 'check' },
+  'x-content-type-options': { cat: 'security', desc: 'MIMEタイプスニッフィングを防止。値はnosniff固定。', risk: 'check' },
+  'x-frame-options': { cat: 'security', desc: 'クリックジャッキング攻撃防止。DENY/SAMEORIGINを推奨。CSPのframe-ancestorsが後継。', risk: 'check' },
+  'x-xss-protection': { cat: 'security', desc: 'ブラウザ組み込みXSSフィルター（レガシー）。CSPを優先、この設定は非推奨。', risk: 'warn' },
+  'content-security-policy': { cat: 'security', desc: 'コンテンツ読み込み元を制限しXSS等を防止（CSP）。最も重要なセキュリティヘッダーの一つ。', risk: 'check' },
+  'content-security-policy-report-only': { cat: 'security', desc: 'CSPをレポートのみモードで運用。ポリシー移行時に使用。', risk: null },
+  'permissions-policy': { cat: 'security', desc: 'ブラウザ機能（カメラ/マイク/位置等）へのアクセスを制限。', risk: null },
+  'feature-policy': { cat: 'security', desc: 'Permissions-Policyの旧名称。現在はPermissions-Policyを使用。', risk: 'warn' },
+  'referrer-policy': { cat: 'security', desc: 'Refererヘッダーの送信ルールを制御。no-referrer/strict-origin-when-cross-originを推奨。', risk: 'check' },
+  'cross-origin-opener-policy': { cat: 'security', desc: 'ドキュメントのオープナーとのブラウジングコンテキスト共有を制限。', risk: null },
+  'cross-origin-embedder-policy': { cat: 'security', desc: 'クロスオリジンリソース埋め込み制限。SharedArrayBufferに必要。', risk: null },
+  'cross-origin-resource-policy': { cat: 'security', desc: 'クロスオリジンからのリソース読み込みを制限。', risk: null },
+  // Auth / Cookies
+  'set-cookie': { cat: 'cookie', desc: 'Cookieを設定。Secure/HttpOnly/SameSite属性の付与を推奨。', risk: 'check' },
+  'cookie': { cat: 'cookie', desc: 'リクエストに付随するCookie。', risk: null },
+  'authorization': { cat: 'auth', desc: '認証情報（Bearer token等）を含む。', risk: null },
+  'www-authenticate': { cat: 'auth', desc: '認証スキームを示す（401レスポンス時）。', risk: null },
+  // Other
+  'location': { cat: 'redirect', desc: 'リダイレクト先URL（3xx/201レスポンス時）。', risk: null },
+  'allow': { cat: 'general', desc: 'リソースで許可されるHTTPメソッド（405レスポンス時）。', risk: null },
+  'retry-after': { cat: 'general', desc: '再試行までの待機時間（503/429レスポンス時）。', risk: null },
+  'age': { cat: 'cache', desc: 'プロキシキャッシュの経過秒数。', risk: null },
+  'via': { cat: 'general', desc: '経由したプロキシ/ゲートウェイの情報。', risk: null },
+  'x-request-id': { cat: 'general', desc: 'リクエスト追跡用ID。ログ相関に利用。', risk: null },
+  'x-correlation-id': { cat: 'general', desc: '分散トレーシング用の相関ID。', risk: null },
+  'x-forwarded-for': { cat: 'general', desc: 'クライアントIPを転送（プロキシ経由時）。なりすまし可能なため信頼には注意。', risk: 'info' },
+  'x-forwarded-proto': { cat: 'general', desc: '元のプロトコル（http/https）をプロキシが転送。', risk: null },
+  'x-real-ip': { cat: 'general', desc: 'クライアントの実IPアドレス（Nginx等）。', risk: null },
+  'forwarded': { cat: 'general', desc: 'RFC7239準拠のプロキシ情報（X-Forwarded-*の標準化版）。', risk: null },
+  'link': { cat: 'general', desc: 'リソース間の関係性を表現（prefetch/preload等）。', risk: null },
+  'alt-svc': { cat: 'general', desc: '代替サービス（HTTP/3など）を通知。', risk: null },
+  'upgrade': { cat: 'general', desc: 'プロトコルアップグレード要求（WebSocketなど）。', risk: null },
+  'te': { cat: 'general', desc: 'クライアントが受け入れ可能な転送エンコード。', risk: null },
+  'trailer': { cat: 'general', desc: 'チャンク転送末尾に付加するヘッダーフィールド名。', risk: null },
+  'if-match': { cat: 'conditional', desc: 'ETagが一致する場合のみリクエスト処理。楽観的ロックに利用。', risk: null },
+  'if-none-match': { cat: 'conditional', desc: 'ETagが不一致の場合のみ処理（GET:304返却）。', risk: null },
+  'if-modified-since': { cat: 'conditional', desc: '指定日時以降に変更があった場合のみ処理。', risk: null },
+  'if-unmodified-since': { cat: 'conditional', desc: '指定日時以降に変更がない場合のみ処理。', risk: null },
+  'if-range': { cat: 'conditional', desc: '範囲リクエストの条件指定。', risk: null },
+  'range': { cat: 'general', desc: 'コンテンツの部分取得範囲指定。', risk: null },
+  'content-range': { cat: 'general', desc: '部分コンテンツの範囲情報（206レスポンス時）。', risk: null },
+};
+
+const SECURITY_CHECKS = [
+  { name: 'Strict-Transport-Security', key: 'strict-transport-security', label: 'HSTS', desc: 'max-age=31536000以上が推奨', check: v => {
+    if (!v) return 'miss';
+    const m = v.match(/max-age=(\d+)/i);
+    if (!m || parseInt(m[1]) < 31536000) return 'warn';
+    return 'good';
+  }},
+  { name: 'Content-Security-Policy', key: 'content-security-policy', label: 'CSP', desc: 'XSS・インジェクション攻撃を防止', check: v => {
+    if (!v) return 'miss';
+    if (v.includes("'unsafe-inline'") || v.includes("'unsafe-eval'")) return 'warn';
+    return 'good';
+  }},
+  { name: 'X-Content-Type-Options', key: 'x-content-type-options', label: 'MIME Sniff防止', desc: 'nosniff を設定', check: v => {
+    if (!v) return 'miss';
+    return v.trim().toLowerCase() === 'nosniff' ? 'good' : 'warn';
+  }},
+  { name: 'X-Frame-Options', key: 'x-frame-options', label: 'クリックジャッキング防止', desc: 'DENY or SAMEORIGIN', check: v => {
+    if (!v) return 'miss';
+    const u = v.trim().toUpperCase();
+    return (u === 'DENY' || u === 'SAMEORIGIN') ? 'good' : 'warn';
+  }},
+  { name: 'Referrer-Policy', key: 'referrer-policy', label: 'Referrer制御', desc: 'no-referrer or strict-origin推奨', check: v => {
+    if (!v) return 'miss';
+    const safe = ['no-referrer', 'strict-origin', 'strict-origin-when-cross-origin', 'same-origin'];
+    return safe.includes(v.trim().toLowerCase()) ? 'good' : 'warn';
+  }},
+  { name: 'Access-Control-Allow-Origin', key: 'access-control-allow-origin', label: 'CORS Origin', desc: '* は全オリジン許可（要注意）', check: v => {
+    if (!v) return null;
+    return v.trim() === '*' ? 'warn' : 'good';
+  }},
+  { name: 'Set-Cookie Secure属性', key: 'set-cookie', label: 'Cookie Secure', desc: 'Secure属性でHTTPS限定', check: v => {
+    if (!v) return null;
+    if (!v.toLowerCase().includes('secure')) return 'warn';
+    if (!v.toLowerCase().includes('httponly')) return 'warn';
+    return 'good';
+  }},
+  { name: 'Server情報開示', key: 'server', label: 'Server情報開示', desc: '詳細なバージョン情報は削除推奨', check: v => {
+    if (!v) return 'good';
+    if (/[\d.]+/.test(v)) return 'warn';
+    return 'good';
+  }},
+  { name: 'X-Powered-By', key: 'x-powered-by', label: 'X-Powered-By除去', desc: 'フレームワーク情報は非開示推奨', check: v => {
+    return v ? 'warn' : 'good';
+  }},
+];
+
+let currentTab = 'response';
+
+function setTab(tab) {
+  currentTab = tab;
+  const res = document.getElementById('tab-response');
+  const req = document.getElementById('tab-request');
+  if (tab === 'response') {
+    res.className = 'px-4 py-2 rounded-lg font-medium bg-blue-600 text-white';
+    res.setAttribute('aria-pressed', 'true');
+    req.className = 'px-4 py-2 rounded-lg font-medium bg-gray-100 text-gray-700';
+    req.setAttribute('aria-pressed', 'false');
+  } else {
+    req.className = 'px-4 py-2 rounded-lg font-medium bg-blue-600 text-white';
+    req.setAttribute('aria-pressed', 'true');
+    res.className = 'px-4 py-2 rounded-lg font-medium bg-gray-100 text-gray-700';
+    res.setAttribute('aria-pressed', 'false');
+  }
+}
+
+function parseHeaders(text) {
+  const headers = {};
+  const lines = text.split('\n');
+  for (const line of lines) {
+    const idx = line.indexOf(':');
+    if (idx < 1) continue;
+    const name = line.substring(0, idx).trim();
+    const value = line.substring(idx + 1).trim();
+    if (name && value) {
+      headers[name.toLowerCase()] = { original: name, value };
+    }
+  }
+  return headers;
+}
+
+function analyze() {
+  const text = document.getElementById('headerInput').value.trim();
+  if (!text) { alert('ヘッダーテキストを入力してください'); return; }
+
+  const headers = parseHeaders(text);
+  const results = document.getElementById('results');
+  results.classList.remove('hidden');
+
+  // Security checks
+  let good = 0, warn = 0, miss = 0;
+  const checkResults = [];
+
+  for (const chk of SECURITY_CHECKS) {
+    const val = headers[chk.key]?.value || null;
+    const status = chk.check(val);
+    if (status === null) continue;
+    if (status === 'good') good++;
+    else if (status === 'warn') warn++;
+    else if (status === 'miss') miss++;
+    checkResults.push({ ...chk, status, value: val });
+  }
+
+  const total = good + warn + miss;
+  const score = total ? Math.round((good / total) * 100) : 0;
+
+  // Score ring
+  const ring = document.getElementById('scoreRing');
+  const circumference = 326.7;
+  ring.style.strokeDashoffset = circumference - (circumference * score / 100);
+  ring.style.stroke = score >= 80 ? '#22c55e' : score >= 50 ? '#f59e0b' : '#ef4444';
+  document.getElementById('scoreNum').textContent = score;
+
+  const scoreLabel = document.getElementById('scoreLabel');
+  if (score >= 80) { scoreLabel.textContent = '優秀'; scoreLabel.className = 'text-lg font-medium text-green-600'; }
+  else if (score >= 60) { scoreLabel.textContent = '良好'; scoreLabel.className = 'text-lg font-medium text-blue-600'; }
+  else if (score >= 40) { scoreLabel.textContent = '要改善'; scoreLabel.className = 'text-lg font-medium text-yellow-600'; }
+  else { scoreLabel.textContent = '危険'; scoreLabel.className = 'text-lg font-medium text-red-600'; }
+
+  document.getElementById('scoreSummary').textContent = `${Object.keys(headers).length} ヘッダーを解析`;
+  document.getElementById('cntGood').textContent = good;
+  document.getElementById('cntWarn').textContent = warn;
+  document.getElementById('cntMiss').textContent = miss;
+
+  // Checklist
+  const cl = document.getElementById('checklist');
+  cl.innerHTML = checkResults.map(c => `
+    <div class="flex items-start gap-3 p-3 rounded-lg bg-gray-50" role="listitem">
+      <span class="px-2 py-0.5 rounded text-xs font-bold ${
+        c.status === 'good' ? 'bg-green-100 text-green-800' :
+        c.status === 'warn' ? 'bg-yellow-100 text-yellow-800' :
+        'bg-red-100 text-red-800'
+      }" aria-label="${c.status === 'good' ? 'Good' : c.status === 'warn' ? 'Warning' : 'Missing'}">
+        ${c.status === 'good' ? '✓ Good' : c.status === 'warn' ? '⚠ Warning' : '✗ Missing'}
+      </span>
+      <div>
+        <div class="font-medium text-gray-900">${c.label}</div>
+        <div class="text-sm text-gray-500">${c.desc}</div>
+        ${c.value ? `<div class="text-xs font-mono text-gray-400 mt-1 break-all">${escHtml(c.value)}</div>` : ''}
+      </div>
+    </div>
+  `).join('');
+
+  // Header list
+  const hl = document.getElementById('headerList');
+  hl.innerHTML = Object.entries(headers).map(([key, { original, value }]) => {
+    const info = HEADER_DB[key];
+    const cat = info?.cat || 'unknown';
+    const catColors = {
+      security: 'bg-red-50 border-red-200', cors: 'bg-purple-50 border-purple-200',
+      cache: 'bg-blue-50 border-blue-200', cookie: 'bg-orange-50 border-orange-200',
+      auth: 'bg-yellow-50 border-yellow-200', request: 'bg-green-50 border-green-200',
+      general: 'bg-gray-50 border-gray-200', redirect: 'bg-teal-50 border-teal-200',
+      conditional: 'bg-indigo-50 border-indigo-200', unknown: 'bg-gray-50 border-gray-200',
+    };
+    const riskBadge = info?.risk === 'warn' ? '<span class="ml-2 px-1.5 py-0.5 bg-yellow-100 text-yellow-700 text-xs rounded">⚠ 注意</span>' :
+      info?.risk === 'info' ? '<span class="ml-2 px-1.5 py-0.5 bg-blue-100 text-blue-700 text-xs rounded">ℹ 情報</span>' : '';
+
+    return `
+      <div class="border rounded-lg p-4 ${catColors[cat] || catColors.unknown}">
+        <div class="flex items-center gap-2 mb-1">
+          <span class="font-mono font-semibold text-gray-900">${escHtml(original)}</span>
+          ${riskBadge}
+          <span class="ml-auto text-xs px-2 py-0.5 bg-white rounded border text-gray-500">${cat}</span>
+        </div>
+        <div class="font-mono text-sm text-gray-600 break-all mb-2">${escHtml(value)}</div>
+        ${info ? `<div class="text-sm text-gray-600">${info.desc}</div>` : '<div class="text-sm text-gray-400">（未知のヘッダー）</div>'}
+      </div>
+    `;
+  }).join('');
+
+  results.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function escHtml(s) {
+  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function loadSample() {
+  document.getElementById('headerInput').value = `HTTP/1.1 200 OK
+Content-Type: text/html; charset=utf-8
+Content-Length: 12345
+Content-Encoding: gzip
+Cache-Control: max-age=3600, public
+ETag: "abc123def456"
+Last-Modified: Mon, 29 Jun 2026 10:00:00 GMT
+Strict-Transport-Security: max-age=31536000; includeSubDomains; preload
+X-Content-Type-Options: nosniff
+X-Frame-Options: DENY
+Content-Security-Policy: default-src 'self'; script-src 'self' https://cdn.tailwindcss.com; style-src 'self' 'unsafe-inline'
+Referrer-Policy: strict-origin-when-cross-origin
+Permissions-Policy: camera=(), microphone=(), geolocation=()
+Server: nginx
+X-Powered-By: Express
+Set-Cookie: session=abc123; Secure; HttpOnly; SameSite=Strict; Path=/
+Vary: Accept-Encoding
+Access-Control-Allow-Origin: https://example.com`;
+  setTab('response');
+}
+
+function clearAll() {
+  document.getElementById('headerInput').value = '';
+  document.getElementById('results').classList.add('hidden');
+}
+
+// Keyboard: Enter in textarea does not submit (natural behavior preserved)
+document.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && e.ctrlKey) analyze();
+});
+</script>
+</body>
+</html>
